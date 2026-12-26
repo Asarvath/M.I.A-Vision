@@ -144,7 +144,7 @@ button.sel{border-color:var(--acc);color:var(--acc)}
     <h3>Browser</h3>
     <div class="row"><input id="wurl" placeholder="Website or search" inputmode="url" autocomplete="off" autocapitalize="off"><button data-act="wOpenUrl">Open</button></div>
     <h3>Screens</h3>
-    <div class="row"><button data-act="recenter">Bring all here</button><button data-act="wx" id="bWx">Hide weather</button><button data-act="clearObj">Remove 3D objects</button><button data-act="skel">Hide hands</button><button data-act="swapLR">Swap left/right</button><button data-act="resetLayout">Reset layout</button><button data-act="beep">Sound test</button></div>
+    <div class="row"><button data-act="recenter">Bring all here</button><button data-act="wx" id="bWx">Hide weather</button><button data-act="clearObj">Remove 3D objects</button><button data-act="skel">Hide hands</button><button data-act="swapLR">Swap left/right</button><button data-act="camera" id="bCamera">Camera: Back</button><button data-act="mirror" id="bMirror">Mirror camera: Off</button><button data-act="resetLayout">Reset layout</button><button data-act="beep">Sound test</button></div>
     <h3>Drawings</h3>
     <div class="row"><button data-act="clearDraw">Clear drawings</button><button data-act="keepDraw" id="bKeep">Keep drawings: Off</button></div>
     <h3>Play a YouTube link</h3>
@@ -181,6 +181,50 @@ const cam = $('#cam'), env = $('#env'), hc = $('#hands'), fxc = $('#fx');
 const hx = hc.getContext('2d'), ex = env.getContext('2d'), fx = fxc.getContext('2d');
 let W = innerWidth, H = innerHeight;
 const DPR = Math.min(devicePixelRatio || 1, 2);
+/* Camera choice + mirror. Defaults: back camera normal (not mirrored),
+   front camera mirrored like a selfie. Menu -> Mirror camera overrides the
+   default and that choice persists across cameras until toggled again.
+   Every canvas copy of the feed and the hand mapping flip the same way. */
+let camFacing = 'environment';   // 'environment' = back, 'user' = front
+let mirrorCam = false, mirrorSet = false;
+try {
+  camFacing = localStorage.getItem('skv-camera') === 'user' ? 'user' : 'environment';
+  const m = localStorage.getItem('skv-mirror');
+  mirrorSet = m !== null;
+  mirrorCam = mirrorSet ? m === '1' : camFacing === 'user';
+} catch {}
+function applyMirror(){
+  cam.style.transform = mirrorCam ? 'scaleX(-1)' : 'none';
+  const b = $('#bMirror'); if (b) b.textContent = 'Mirror camera: ' + (mirrorCam ? 'On' : 'Off');
+  const c = $('#bCamera'); if (c) c.textContent = 'Camera: ' + (camFacing === 'user' ? 'Front' : 'Back');
+}
+async function startCamera(facing){
+  /* ideal facingMode: on a PC with one webcam this still returns that camera.
+     Only stop the old stream after the new one is in hand, so a failed
+     switch keeps the current camera running. */
+  let s;
+  try {
+    s = await navigator.mediaDevices.getUserMedia({audio: false, video: {facingMode: {ideal: facing}, width: {ideal: 1280}, height: {ideal: 720}}});
+  } catch {
+    s = await navigator.mediaDevices.getUserMedia({audio: false, video: true});
+  }
+  const old = cam.srcObject;
+  cam.srcObject = s; await cam.play();
+  if (old && old !== s) old.getTracks().forEach(t => t.stop());
+  camFacing = facing;
+  try { localStorage.setItem('skv-camera', facing); } catch {}
+  if (!mirrorSet) mirrorCam = facing === 'user';
+  applyMirror();
+  if (typeof lastT !== 'undefined') lastT = -1;   // hand tracking: new stream, new clock
+}
+function drawCam(x){
+  if (!cam.videoWidth) return false;
+  const vw = cam.videoWidth, vh = cam.videoHeight, s = Math.max(W / vw, H / vh);
+  x.save(); if (mirrorCam){ x.translate(W, 0); x.scale(-1, 1); }
+  x.drawImage(cam, (W - vw * s) / 2, (H - vh * s) / 2, vw * s, vh * s);
+  x.restore(); return true;
+}
+applyMirror();
 const UP = new THREE.Vector3(0, 1, 0);
 let vr = false, wake = null;
 
@@ -685,6 +729,14 @@ const acts = {
   stSym: e => stockChart(e.dataset.s, e.dataset.n), stOverview: () => stockOverview(), stClose: () => { stocks.element.hidden = true; },
   kStock: () => { let t = kText.trim().toUpperCase().replace(/\s+/g, ''); if (!t) return toast('Type a stock symbol, like AAPL or BTCUSD'); stockChart(t, t); front(stocks); },
   swapLR: () => { swapLR = !swapLR; toast('Swapped. Your hands are now labelled the other way'); },
+  mirror: () => { mirrorCam = !mirrorCam; mirrorSet = true; try { localStorage.setItem('skv-mirror', mirrorCam ? '1' : '0'); } catch {} applyMirror(); toast(mirrorCam ? 'Mirror camera on. Hand moves with the screen' : 'Mirror camera off. Normal camera view'); },
+  camera: async () => {
+    const next = camFacing === 'user' ? 'environment' : 'user';
+    if (!cam.srcObject){ camFacing = next; try { localStorage.setItem('skv-camera', next); } catch {} if (!mirrorSet) mirrorCam = next === 'user'; applyMirror(); toast('Camera: ' + (next === 'user' ? 'Front' : 'Back') + '. Applies when you start'); return; }
+    toast('Switching camera…');
+    try { await startCamera(next); toast('Camera: ' + (next === 'user' ? 'Front' : 'Back')); }
+    catch { toast('Could not switch camera. Keeping the current one'); }
+  },
   recenter: () => { layout(); [kb, sp, stocks, ps].filter(o => !o.element.hidden).forEach((o, i) => place(o, flatFwd().applyAxisAngle(UP, (i % 2 ? -1 : 1) * Math.ceil(i / 2) * .5), o.userData.dist)); objects.forEach((o, i) => o.position.copy(flatFwd().applyAxisAngle(UP, (i - (objects.length - 1) / 2) * .35)).multiplyScalar(900)); toast('Moved everything in front of you'); },
   skel: e => { showSkel = !showSkel; e.textContent = showSkel ? 'Hide hands' : 'Show hands'; },
   wx: e => { wx.element.hidden = !wx.element.hidden; e.textContent = wx.element.hidden ? 'Show weather' : 'Hide weather'; },
@@ -773,7 +825,9 @@ const PALM = [0, 1, 5, 9, 13, 17];
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 function toScr(p){
   const vw = cam.videoWidth, vh = cam.videoHeight, s = Math.max(W / vw, H / vh);
-  return [p.x * vw * s + (W - vw * s) / 2, p.y * vh * s + (H - vh * s) / 2];
+  /* mirror x to match the flipped camera feed when Mirror camera is on */
+  const px = p.x * vw * s + (W - vw * s) / 2;
+  return [mirrorCam ? W - px : px, p.y * vh * s + (H - vh * s) / 2];
 }
 async function loadHands(st){
   const base = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
@@ -1012,7 +1066,7 @@ const PNAME = {vid: '▶ YouTube', info: 'Hand controls', clock: '', wx: '', web
 function snapshot(){
   const c = document.createElement('canvas'); c.width = W * DPR; c.height = H * DPR;
   const x = c.getContext('2d'); x.scale(DPR, DPR);
-  if (world === 'room' && cam.videoWidth){ const vw = cam.videoWidth, vh = cam.videoHeight, s = Math.max(W / vw, H / vh); x.drawImage(cam, (W - vw * s) / 2, (H - vh * s) / 2, vw * s, vh * s); }
+  if (world === 'room' && cam.videoWidth){ drawCam(x); }
   else { x.drawImage(env, 0, 0, W, H); }
   for (const [k, o] of Object.entries(NAMED)){
     const el = o.element; if (el.hidden) continue;
@@ -1191,7 +1245,7 @@ function drawVRPanel(x, cw, ch){
       game ? 'Keep popping — score is at the top of your view.' : 'Start below, then touch balloons to pop them.'], ch * .42, 80, 52);
   } else if (vrApp === 'settings'){
     vrLines(x, cw, [`World: ${world === 'space' ? 'Space' : 'My room'}`, `Weather panel: ${wx.element.hidden ? 'hidden' : 'shown'}`,
-      'Change options below.'], ch * .38, 76, 50);
+      `Camera: ${camFacing === 'user' ? 'Front' : 'Back'} · Mirror camera: ${mirrorCam ? 'On' : 'Off'}`, 'Change options below.'], ch * .38, 76, 50);
   }
 }
 function vrActions(){
@@ -1213,7 +1267,9 @@ function vrActions(){
     case 'game': return game ? [['Quit game', '✕', () => { setMode('ui'); buildVR(); }]]
       : [['Start game', '🎈', () => { startGame(); buildVR(); }]];
     case 'settings': return [[world === 'space' ? 'My room' : 'Space', '✦', () => { setWorld(world === 'space' ? 'room' : 'space'); buildVR(); }],
-      ['Recentre', '◎', () => acts.recenter()], [wx.element.hidden ? 'Show weather' : 'Hide weather', '☀', () => { wx.element.hidden = !wx.element.hidden; buildVR(); }]];
+      ['Recentre', '◎', () => acts.recenter()], [wx.element.hidden ? 'Show weather' : 'Hide weather', '☀', () => { wx.element.hidden = !wx.element.hidden; buildVR(); }],
+      ['Camera: ' + (camFacing === 'user' ? 'Front' : 'Back'), '📷', async () => { await acts.camera(); buildVR(); }],
+      ['Mirror camera: ' + (mirrorCam ? 'On' : 'Off'), '🪞', () => { acts.mirror(); buildVR(); }]];
     case 'wx': return [['Refresh', '↻', () => loadWeather()], open(() => front(wx))];
     case 'clock': return [open(() => front(clock))];
     default: return [];
@@ -1272,7 +1328,7 @@ function renderVR(now){
   [-1, 1].forEach((side, i) => {
     vx.save(); vx.translate(i * W, 0); vx.beginPath(); vx.rect(0, 0, W, H); vx.clip();
     if (world === 'space') vx.drawImage(env, 0, 0, W, H);
-    else if (cam.videoWidth){ const vw = cam.videoWidth, vh = cam.videoHeight, s = Math.max(W / vw, H / vh); vx.drawImage(cam, (W - vw * s) / 2, (H - vh * s) / 2, vw * s, vh * s); }
+    else if (cam.videoWidth){ drawCam(vx); }
     eye.copy(camera); eye.position.addScaledVector(right, side * 32); eye.updateMatrixWorld();   // 64 mm eye spacing
     gl.render(glScene, eye); vx.drawImage($('#gl'), 0, 0, W, H);
     vx.drawImage(fxc, -side * shift, 0, W, H); vx.drawImage(hc, -side * shift, 0, W, H);
@@ -1331,8 +1387,7 @@ $('#go').addEventListener('click', async () => {
   } catch { motionOK = false; }
   try {
     st('Opening camera…');
-    const s = await navigator.mediaDevices.getUserMedia({audio: false, video: {facingMode: {ideal: 'environment'}, width: {ideal: 1280}, height: {ideal: 720}}});
-    cam.srcObject = s; await cam.play();
+    await startCamera(camFacing);
   } catch {
     st('Camera blocked. Open this link in Safari and allow camera access.'); $('#go').disabled = false; return;
   }

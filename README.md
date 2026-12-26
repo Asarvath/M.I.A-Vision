@@ -29,3 +29,16 @@ headset if you have one.
 
 Desktop testing: with no motion sensors, the mouse position is the gaze
 and click selects.
+
+## Camera and mirror
+
+**Menu → Screens** has two camera controls (also in VR → Settings):
+
+- **Camera: Back/Front** — switches between back and front camera. The
+  choice is saved. On a PC with one webcam it keeps using that webcam.
+- **Mirror camera: On/Off** — flips the camera view left-right.
+
+Defaults: back camera normal (Mirror Off), front camera mirrored like a
+selfie (Mirror On). If you toggle Mirror yourself, your choice is saved and
+stays until you toggle it again, on either camera. Mirror applies to the
+camera view, hand cursor, VR and snapshots together.
