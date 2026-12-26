@@ -814,6 +814,7 @@ function focusToggle(o){
 }
 function pinchStart(size){
   pinching = true;
+  if (vr){ vrPinchSelect(); return; }   // VR: pinch = select gazed card
   const t = hoverEl || pick(cur.x, cur.y);        // sticky: use what you were aiming at before fingers closed
   if (t){ run(t); return; }
   if (mode === 'draw'){
@@ -1038,45 +1039,227 @@ function snapshot(){
   };
 }
 
-/* ---------- VR: side-by-side view for a phone headset ---------- */
+/* ---------- VR: side-by-side view for a phone headset ----------
+   Usable VR: gaze reticle (centre of view) + dwell 1.2s, or pinch, selects cards.
+   Launcher grid -> app panel (live canvas content) + action cards + Back / Exit.
+   Browser/YouTube/Spotify/Stocks panels offer actions that work in VR where possible
+   (play/pause, shortcuts); "Open screen" exits VR and opens the real panel in normal
+   mode, because web iframes cannot be drawn into a VR canvas.
+   Desktop testing: with no deviceorientation, mouse position is the gaze, click selects. */
 const vrC = $('#vr'), vx = vrC.getContext('2d'), vrGroup = new THREE.Group(), eye = new THREE.PerspectiveCamera(), cards = new Map();
 glScene.add(vrGroup); vrGroup.visible = false;
 let vrFist = 0;
 async function keepAwake(){ try { wake = await navigator.wakeLock.request('screen'); } catch {} }
+let vrView = 'launcher', vrApp = null, vrHover = null, vrDwell = 0, vrLast = 0, vrCool = 0, vrPanelT = 0;
+let vrAnchorQ = new THREE.Quaternion();
+const vrMouse = {x: 0, y: 0, on: false};
+const vrUI = new THREE.Group(); vrGroup.add(vrUI);
+let vrItems = [];   // {id, mesh, cv, map, title, icon, color, sub, act, w, h}
 function setVR(on){
   if (on) flatOff();
   vr = on; vrGroup.visible = on; document.body.classList.toggle('vr', on);
   hideRing(); toggleMenu(false); setHover(null); resize();
-  if (on) keepAwake(); else { wake?.release().catch(() => {}); wake = null; }
+  if (on){
+    keepAwake(); vrAnchorQ.copy(camera.quaternion); vrView = 'launcher'; vrApp = null;
+    vrHover = null; vrDwell = 0; vrCool = performance.now() + 600; buildVR();
+  } else { wake?.release().catch(() => {}); wake = null; vrHover = null; vrDwell = 0; }
 }
-/* web players can't be copied into a canvas, so they show as labelled cards; PS5 cast shows live */
-function updCards(now){
-  for (const [k, o] of Object.entries(NAMED)){
-    const el = o.element; let c = cards.get(k);
-    if (el.hidden || !el.offsetWidth){ if (c) c.mesh.visible = false; continue; }
-    const w = el.offsetWidth, h = el.offsetHeight;
-    if (!c || c.w !== w || c.h !== h){
-      if (c){ vrGroup.remove(c.mesh); c.mesh.geometry.dispose(); c.mesh.material.map.dispose(); c.mesh.material.dispose(); }
-      const cv = document.createElement('canvas'); cv.width = 1024; cv.height = Math.round(1024 * h / w);
-      const map = new THREE.CanvasTexture(cv); map.colorSpace = THREE.SRGBColorSpace;
-      map.generateMipmaps = false; map.minFilter = THREE.LinearFilter;
-      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({map, transparent: true}));
-      vrGroup.add(mesh); c = {cv, map, mesh, w, h, t: 0}; cards.set(k, c);
-    }
-    c.mesh.visible = true; c.mesh.position.copy(o.position); c.mesh.quaternion.copy(o.quaternion);
-    if (now - c.t < (k === 'ps' ? 0 : 500)) continue;
-    c.t = now;
-    const x = c.cv.getContext('2d'), cw = c.cv.width, ch = c.cv.height;
-    x.clearRect(0, 0, cw, ch); x.fillStyle = 'rgba(18,20,28,.85)'; x.fillRect(0, 0, cw, ch);
-    x.fillStyle = '#fff'; x.textAlign = 'center'; x.textBaseline = 'middle';
-    if (k === 'ps' && castV.srcObject){ x.drawImage(castC, 0, (ch - cw * 9 / 16) / 2, cw, cw * 9 / 16); }
-    else {
-      const label = k === 'clock' ? q(clock, '.t').textContent : k === 'wx' ? `${q(wx, '.wxI').textContent} ${q(wx, '.wxT').textContent}` : PNAME[k];
-      x.font = `700 ${k === 'clock' || k === 'wx' ? 160 : 72}px system-ui,sans-serif`; x.fillText(label, cw / 2, ch / 2);
-      if (!['clock', 'wx', 'info'].includes(k)){ x.font = '36px system-ui,sans-serif'; x.fillText('Exit VR to view', cw / 2, ch / 2 + 90); }
-    }
-    c.map.needsUpdate = true;
+addEventListener('pointermove', e => { if (vr){ vrMouse.x = e.clientX; vrMouse.y = e.clientY; vrMouse.on = true; } });
+addEventListener('pointerdown', e => {
+  if (!vr || (e.target.closest && e.target.closest('#vrExit'))) return;
+  vrMouse.x = e.clientX; vrMouse.y = e.clientY; vrMouse.on = true;
+  if (!ori) vrSelect();   // desktop/no-motion fallback: click selects gazed card
+});
+function vrPinchSelect(){ vrSelect(); }
+function vrExitTo(fn, msg){ setVR(false); fn && fn(); if (msg) toast(msg); }
+
+/* --- VR card helpers (canvas textures, redrawn only on hover/content change) --- */
+function rr(x, a, b, w, h, r){ x.beginPath(); x.moveTo(a + r, b); x.arcTo(a + w, b, a + w, b + h, r); x.arcTo(a + w, b + h, a, b + h, r); x.arcTo(a, b + h, a, b, r); x.arcTo(a, b, a + w, b, r); x.closePath(); }
+function drawVRCard(it, hot){
+  const x = it.cv.getContext('2d'), cw = it.cv.width, ch = it.cv.height;
+  x.clearRect(0, 0, cw, ch);
+  rr(x, 6, 6, cw - 12, ch - 12, 42);
+  x.fillStyle = hot ? 'rgba(24,52,72,.96)' : 'rgba(18,20,28,.92)'; x.fill();
+  x.lineWidth = hot ? 14 : 5; x.strokeStyle = hot ? '#5ee0ff' : 'rgba(255,255,255,.28)'; x.stroke();
+  x.textAlign = 'center'; x.textBaseline = 'middle';
+  if (it.big){ it.draw(x, cw, ch); }
+  else {
+    x.font = `${Math.round(ch * .34)}px system-ui,sans-serif`; x.fillStyle = it.color || '#fff';
+    x.fillText(it.icon || '•', cw / 2, ch * .36);
+    x.font = `700 ${Math.round(ch * .17)}px system-ui,sans-serif`; x.fillStyle = '#fff';
+    x.fillText(it.title, cw / 2, ch * .68);
+    if (it.sub){ x.font = `500 ${Math.round(ch * .11)}px system-ui,sans-serif`; x.fillStyle = '#aab4cc'; x.fillText(it.sub, cw / 2, ch * .86); }
   }
+  it.map.needsUpdate = true;
+}
+function addVRCard(id, title, icon, color, sub, act, px, py, w, h, big, draw){
+  const cv = document.createElement('canvas');
+  cv.width = big ? 1024 : 512; cv.height = Math.round(cv.width * h / w);
+  const map = new THREE.CanvasTexture(cv); map.colorSpace = THREE.SRGBColorSpace;
+  map.generateMipmaps = false; map.minFilter = THREE.LinearFilter;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h),
+    new THREE.MeshBasicMaterial({map, transparent: true, side: THREE.DoubleSide}));
+  const f = new THREE.Vector3(0, 0, -1).applyQuaternion(vrAnchorQ);
+  const r = new THREE.Vector3(1, 0, 0).applyQuaternion(vrAnchorQ);
+  const u = new THREE.Vector3(0, 1, 0).applyQuaternion(vrAnchorQ);
+  mesh.position.copy(f).multiplyScalar(1600).addScaledVector(r, px).addScaledVector(u, py);
+  mesh.lookAt(0, 0, 0);
+  vrUI.add(mesh);
+  const it = {id, mesh, cv, map, title, icon, color, sub, act, w, h, big, draw};
+  mesh.userData.vrItem = it; vrItems.push(it); drawVRCard(it, false);
+  return it;
+}
+function clearVR(){
+  for (const it of vrItems){ vrUI.remove(it.mesh); it.mesh.geometry.dispose(); it.mesh.material.map.dispose(); it.mesh.material.dispose(); }
+  vrItems = []; vrHover = null; vrDwell = 0;
+}
+const VR_APPS = [
+  ['yt', 'YouTube', '▶', '#ff2d2d'], ['web', 'Browser', '🌐', '#3d7cff'], ['sp', 'Spotify', '♫', '#1db954'], ['ps', 'PS5', '🎮', '#2f5bd3'],
+  ['clock', 'Clock', '🕐', '#ffd23f'], ['wx', 'Weather', '☀', '#f5a623'], ['stocks', 'Stocks', '📈', '#0f9d58'], ['info', 'Help', 'ℹ', '#5ee0ff'],
+  ['draw', 'Draw', '✎', '#ff4f9a'], ['game', 'Pop game', '🎈', '#ffb020'], ['settings', 'Settings', '⚙', '#aab4cc'], ['exit', 'Exit VR', '✕', '#ff5d6c']
+];
+function buildVR(){
+  clearVR();
+  if (vrView === 'launcher'){
+    addVRCard('title', 'SK Vision', '', '#fff', '', null, 0, 560, 900, 150, true, (x, cw, ch) => {
+      x.fillStyle = '#fff'; x.font = '700 74px system-ui,sans-serif'; x.fillText('SK Vision', cw / 2, ch * .38);
+      x.fillStyle = '#aab4cc'; x.font = '500 40px system-ui,sans-serif';
+      x.fillText('Look at a card · hold gaze or pinch to select', cw / 2, ch * .74);
+    });
+    VR_APPS.forEach(([id, name, icon, color], i) => {
+      const col = i % 4, row = Math.floor(i / 4);
+      addVRCard(id, name, icon, color, '', () => vrOpenApp(id), (col - 1.5) * 390, 300 - row * 300, 350, 250);
+    });
+  } else {
+    const app = VR_APPS.find(a => a[0] === vrApp) || ['', vrApp, '', '#fff'];
+    addVRCard('panel', app[1], app[2], app[3], '', null, 0, 190, 1250, 700, true,
+      (x, cw, ch) => drawVRPanel(x, cw, ch));
+    const actions = vrActions();
+    actions.forEach(([label, icon, fn], i) => {
+      const n = actions.length;
+      addVRCard('act' + i, label, icon, '#5ee0ff', '', fn, (i - (n - 1) / 2) * 360, -330, 330, 210);
+    });
+    addVRCard('back', 'Back', '←', '#fff', 'launcher', () => { vrView = 'launcher'; vrApp = null; buildVR(); }, -560, -620, 330, 200);
+    addVRCard('exit', 'Exit VR', '✕', '#ff5d6c', '', () => setVR(false), 560, -620, 330, 200);
+    vrPanelT = 0;
+  }
+}
+function vrOpenApp(id){
+  if (id === 'exit') return setVR(false);
+  vrApp = id; vrView = 'panel'; buildVR();
+  if (id === 'sp') spInit();
+  if (id === 'stocks' && !q(stocks, '.stf').src) stockOverview();
+}
+function vrLines(x, cw, lines, y0, lh, size, color){
+  x.textAlign = 'center'; x.fillStyle = color || '#dfe6f5'; x.font = `500 ${size}px system-ui,sans-serif`;
+  lines.forEach((t, i) => x.fillText(t, cw / 2, y0 + i * lh));
+}
+function drawVRPanel(x, cw, ch){
+  x.textAlign = 'center'; x.textBaseline = 'middle';
+  const title = (VR_APPS.find(a => a[0] === vrApp) || [])[1] || '';
+  x.fillStyle = '#5ee0ff'; x.font = '700 58px system-ui,sans-serif'; x.fillText(title, cw / 2, 70);
+  if (vrApp === 'clock'){
+    x.fillStyle = '#fff'; x.font = '700 190px system-ui,sans-serif'; x.fillText(q(clock, '.t').textContent, cw / 2, ch * .46);
+    vrLines(x, cw, [q(clock, '.d').textContent], ch * .72, 60, 52, '#aab4cc');
+  } else if (vrApp === 'wx'){
+    x.fillStyle = '#fff'; x.font = '700 170px system-ui,sans-serif';
+    x.fillText(`${q(wx, '.wxI').textContent} ${q(wx, '.wxT').textContent}`, cw / 2, ch * .4);
+    vrLines(x, cw, [q(wx, '.wxC').textContent, q(wx, '.wxL').textContent], ch * .64, 62, 46);
+  } else if (vrApp === 'info'){
+    vrLines(x, cw, ['Look at a card and hold your gaze, or pinch, to select',
+      'Back returns to the launcher · Exit VR leaves VR',
+      'Hold both fists for 1.2s to exit VR any time',
+      'Browser / video screens open in normal mode (web pages',
+      'cannot be drawn inside VR) — playback controls work here'], ch * .34, 68, 44);
+  } else if (vrApp === 'yt'){
+    vrLines(x, cw, [ytState === 1 ? '▶ Playing' : '⏸ Paused', 'Use the controls below — audio keeps playing in VR',
+      '“Open screen” exits VR to watch the video panel'], ch * .38, 76, 50);
+  } else if (vrApp === 'web'){
+    vrLines(x, cw, ['Pick a shortcut below.', 'It exits VR and opens in the Browser panel.'], ch * .4, 76, 50);
+  } else if (vrApp === 'sp'){
+    vrLines(x, cw, [spCtl ? (spPaused ? '⏸ Paused' : '▶ Playing') : 'Loading Spotify…',
+      'Play / pause and skip work in VR.', '“Open screen” exits VR for playlists.'], ch * .38, 76, 50);
+  } else if (vrApp === 'ps'){
+    if (castV.srcObject && castV.readyState >= 2) x.drawImage(castC, 60, 130, cw - 120, (cw - 120) * 9 / 16);
+    else vrLines(x, cw, ['No PS5 stream yet.', '“Open screen” exits VR to connect with your code.'], ch * .42, 76, 50);
+  } else if (vrApp === 'stocks'){
+    vrLines(x, cw, ['Pick a symbol below.', 'It exits VR and opens the live chart panel.'], ch * .4, 76, 50);
+  } else if (vrApp === 'draw'){
+    vrLines(x, cw, ['Air draw works in normal mode (hand + camera).', 'Pick a colour, or open Draw below.'], ch * .4, 76, 50);
+  } else if (vrApp === 'game'){
+    vrLines(x, cw, [game ? `🎈 ${game.score} popped · ${Math.ceil(game.t)}s` : 'Pop balloons with your fingertip!',
+      game ? 'Keep popping — score is at the top of your view.' : 'Start below, then touch balloons to pop them.'], ch * .42, 80, 52);
+  } else if (vrApp === 'settings'){
+    vrLines(x, cw, [`World: ${world === 'space' ? 'Space' : 'My room'}`, `Weather panel: ${wx.element.hidden ? 'hidden' : 'shown'}`,
+      'Change options below.'], ch * .38, 76, 50);
+  }
+}
+function vrActions(){
+  const open = (fn, label) => [label || 'Open screen', '↗', () => vrExitTo(fn, 'Opened in normal mode')];
+  switch (vrApp){
+    case 'yt': return [['−10s', '⏪', () => acts.back()], [ytState === 1 ? 'Pause' : 'Play', '▶', () => { acts.play(); setTimeout(buildVR, 400); }],
+      ['+10s', '⏩', () => acts.fwd()], open(() => front(vid))];
+    case 'web': return [['Wikipedia', '🌐', () => vrExitTo(() => openWeb('https://en.m.wikipedia.org/wiki/Virtual_reality'))],
+      ['Maps', '📍', () => vrExitTo(() => acts.maps())], ['Hacker News', '📰', () => vrExitTo(() => openWeb('https://news.ycombinator.com/'))],
+      open(() => acts.webHere())];
+    case 'sp': return [['−15s', '⏪', () => acts.spBack()], [spPaused ? 'Play' : 'Pause', '♫', () => { acts.spToggle(); setTimeout(buildVR, 400); }],
+      ['+15s', '⏩', () => acts.spFwd()], open(() => acts.spotify())];
+    case 'ps': return [['Sound', '🔊', () => { if (!psSound()) vrExitTo(() => front(ps), 'Connect to your Mac first'); }],
+      open(() => front(ps))];
+    case 'stocks': return SYMS.slice(0, 4).map(([n, s]) => [n, '📈', () => vrExitTo(() => { stockChart(s, n); front(stocks); })])
+      .concat([open(() => acts.stHere(), 'All markets')]);
+    case 'draw': return [['Cyan', '●', () => penColor = '#5ee0ff'], ['Pink', '●', () => penColor = '#ff4f9a'],
+      ['Clear', '✕', () => strokes.length = 0], open(() => acts.draw(), 'Open Draw')];
+    case 'game': return game ? [['Quit game', '✕', () => { setMode('ui'); buildVR(); }]]
+      : [['Start game', '🎈', () => { startGame(); buildVR(); }]];
+    case 'settings': return [[world === 'space' ? 'My room' : 'Space', '✦', () => { setWorld(world === 'space' ? 'room' : 'space'); buildVR(); }],
+      ['Recentre', '◎', () => acts.recenter()], [wx.element.hidden ? 'Show weather' : 'Hide weather', '☀', () => { wx.element.hidden = !wx.element.hidden; buildVR(); }]];
+    case 'wx': return [['Refresh', '↻', () => loadWeather()], open(() => front(wx))];
+    case 'clock': return [open(() => front(clock))];
+    default: return [];
+  }
+}
+function vrSelect(){
+  if (!vr || performance.now() < vrCool) return;
+  updVR(performance.now());   // refresh gaze hit so pinch/click works between frames
+  const it = vrHover;
+  if (!it || !it.act) return;
+  vrCool = performance.now() + 800; vrDwell = 0;
+  it.act();
+}
+/* gaze ray: centre of view, or mouse point when no motion sensors (desktop test) */
+const vrRay = new THREE.Raycaster();
+function vrGazeNDC(){
+  if (!ori && vrMouse.on){
+    const ex = vrMouse.x > W ? vrMouse.x - W : vrMouse.x;
+    return {x: ex / W * 2 - 1, y: -(vrMouse.y / H) * 2 + 1, px: ex, py: vrMouse.y};
+  }
+  return {x: 0, y: 0, px: W / 2, py: H / 2};
+}
+function updVR(now){
+  const dt = Math.min(.1, (now - vrLast) / 1000 || 0); vrLast = now;
+  const g = vrGazeNDC();
+  vrRay.setFromCamera(new THREE.Vector2(g.x, g.y), camera);
+  const hit = vrRay.intersectObjects(vrItems.filter(i => i.act).map(i => i.mesh), false)[0];
+  const it = hit ? hit.object.userData.vrItem : null;
+  if (it !== vrHover){
+    if (vrHover){ drawVRCard(vrHover, false); vrHover.mesh.scale.setScalar(1); }
+    vrHover = it; vrDwell = 0;
+    if (vrHover){ drawVRCard(vrHover, true); vrHover.mesh.scale.setScalar(1.06); }
+  } else if (it && now >= vrCool){
+    vrDwell += dt;
+    if (vrDwell >= 1.2) vrSelect();
+  }
+  if (vrView === 'panel' && now - vrPanelT > 500){   // live panel content, throttled
+    vrPanelT = now;
+    const panel = vrItems.find(i => i.id === 'panel');
+    if (panel) drawVRCard(panel, false);
+  }
+  return g;
+}
+/* old NAMED panels are replaced by the VR launcher/panels; hide their placeholder cards */
+function updCards(now){
+  for (const c of cards.values()) c.mesh.visible = false;
 }
 function renderVR(now){
   const full = innerWidth;
@@ -1084,6 +1267,7 @@ function renderVR(now){
   vx.setTransform(DPR, 0, 0, DPR, 0, 0); vx.fillStyle = '#000'; vx.fillRect(0, 0, full, H);
   if (H > full){ vx.fillStyle = '#fff'; vx.font = '600 18px system-ui,sans-serif'; vx.textAlign = 'center'; vx.fillText('Turn your phone sideways', full / 2, H / 2); return; }
   updCards(now);
+  const gaze = updVR(now);
   const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion), shift = focal() * 32 / 1200;
   [-1, 1].forEach((side, i) => {
     vx.save(); vx.translate(i * W, 0); vx.beginPath(); vx.rect(0, 0, W, H); vx.clip();
@@ -1093,6 +1277,20 @@ function renderVR(now){
     gl.render(glScene, eye); vx.drawImage($('#gl'), 0, 0, W, H);
     vx.drawImage(fxc, -side * shift, 0, W, H); vx.drawImage(hc, -side * shift, 0, W, H);
     if (game){ vx.fillStyle = '#fff'; vx.font = '700 18px system-ui,sans-serif'; vx.textAlign = 'center'; vx.fillText($('#score').textContent, W / 2, H * .18); }
+    /* gaze reticle + dwell progress ring */
+    vx.beginPath(); vx.arc(gaze.px, gaze.py, vrHover ? 13 : 9, 0, 7);
+    vx.lineWidth = 3; vx.strokeStyle = vrHover ? '#5ee0ff' : 'rgba(255,255,255,.85)'; vx.stroke();
+    vx.beginPath(); vx.arc(gaze.px, gaze.py, 2.5, 0, 7); vx.fillStyle = '#fff'; vx.fill();
+    if (vrHover && vrDwell > .03){
+      vx.beginPath(); vx.arc(gaze.px, gaze.py, 21, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, vrDwell / 1.2));
+      vx.lineWidth = 5; vx.strokeStyle = '#5ee0ff'; vx.stroke();
+    }
+    /* hand cursor dot (skeleton already drawn via #hands) */
+    if (cur.on){
+      vx.beginPath(); vx.arc(cur.x - side * shift, cur.y, pinching ? 8 : 11, 0, 7);
+      vx.lineWidth = 3; vx.strokeStyle = pinching ? '#5ee0ff' : '#fff'; vx.stroke();
+      if (pinching){ vx.fillStyle = '#5ee0ff'; vx.fill(); }
+    }
     vx.restore();
   });
 }
