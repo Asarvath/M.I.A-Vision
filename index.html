@@ -64,6 +64,7 @@ button.flash{transform:scale(.92);background:var(--acc);color:#001018}
 #chip{display:inline-flex;gap:10px;align-items:center;background:rgba(0,0,0,.5);border-radius:999px;padding:7px 14px;font-size:13px;color:#dfe6f5}
 #chip i{width:9px;height:9px;border-radius:50%;background:#ff5d6c;display:inline-block}
 #chip i.ok{background:#3dff9a}
+#gestHud{position:absolute;left:14px;top:max(58px,calc(env(safe-area-inset-top) + 50px));background:rgba(0,0,0,.55);border:1px solid rgba(94,224,255,.35);border-radius:999px;padding:6px 14px;font-size:14px;font-weight:600;color:#dfe6f5;display:none}
 #menuBtn{pointer-events:auto;position:absolute;right:14px;bottom:max(18px,env(safe-area-inset-bottom));background:var(--glass);min-height:60px;padding:0 26px}
 #menu{pointer-events:auto;position:absolute;left:12px;right:12px;bottom:max(92px,calc(env(safe-area-inset-bottom) + 82px));background:var(--glass);border:1px solid rgba(255,255,255,.14);border-radius:26px;padding:16px;display:grid;gap:10px;max-width:520px;margin:auto;max-height:calc(100% - 150px);overflow:auto}
 #menu[hidden],.tbar[hidden],#ring[hidden],#shot[hidden]{display:none}
@@ -119,6 +120,7 @@ button.sel{border-color:var(--acc);color:var(--acc)}
 
 <div id="hud">
   <div id="chip"><i id="dot"></i><span id="chipT">Starting…</span></div>
+  <div id="gestHud"></div>
   <div class="tbar" id="drawBar" hidden>
     <button class="sw sel" data-act="col" data-c="#5ee0ff" style="background:#5ee0ff"></button>
     <button class="sw" data-act="col" data-c="#ff4f9a" style="background:#ff4f9a"></button>
@@ -145,6 +147,8 @@ button.sel{border-color:var(--acc);color:var(--acc)}
     <div class="row"><input id="wurl" placeholder="Website or search" inputmode="url" autocomplete="off" autocapitalize="off"><button data-act="wOpenUrl">Open</button></div>
     <h3>Screens</h3>
     <div class="row"><button data-act="recenter">Bring all here</button><button data-act="wx" id="bWx">Hide weather</button><button data-act="clearObj">Remove 3D objects</button><button data-act="skel">Hide hands</button><button data-act="swapLR">Swap left/right</button><button data-act="camera" id="bCamera">Camera: Back</button><button data-act="mirror" id="bMirror">Mirror camera: Off</button><button data-act="resetLayout">Reset layout</button><button data-act="beep">Sound test</button></div>
+    <h3>Gestures</h3>
+    <div class="row"><button data-act="gestSens" id="bSens">Gesture sensitivity: Medium</button><button data-act="gestHud" id="bGestHud">Gesture HUD: On</button></div>
     <h3>Drawings</h3>
     <div class="row"><button data-act="clearDraw">Clear drawings</button><button data-act="keepDraw" id="bKeep">Keep drawings: Off</button></div>
     <h3>Play a YouTube link</h3>
@@ -287,7 +291,11 @@ const info = makePanel(`
   <p><b>Pinch</b> thumb + index also clicks</p>
   <p><b>Pinch + hold</b> on a screen to move it, on a 3D object to spin it</p>
   <p><b>Both hands pinching</b>, pull apart to resize</p>
-  <p><b>Open palm, hold still</b> for the menu</p>`, 400, 'info');
+  <p><b>Open palm, hold still</b> for the menu</p>
+  <p><b>👍 Thumbs up</b> play / pause · <b>👎 Thumbs down</b> mute</p>
+  <p><b>✌️ Peace sign</b> open / close menu</p>
+  <p><b>🖐 Swipe</b> open hand left / right to seek −10s / +10s</p>
+  <p>Too sensitive or not enough? Menu → Gestures</p>`, 400, 'info');
 const web = makePanel(`
   <div class="wbar"><button data-act="wBack">Back</button><button data-act="wReload">Reload</button>
     <a class="btn wOpen" target="_blank" rel="noopener">Open in Safari</a><button data-act="flat" data-p="web">👆 Touch</button><button data-act="wClose">Close</button></div>
@@ -729,6 +737,11 @@ const acts = {
   stSym: e => stockChart(e.dataset.s, e.dataset.n), stOverview: () => stockOverview(), stClose: () => { stocks.element.hidden = true; },
   kStock: () => { let t = kText.trim().toUpperCase().replace(/\s+/g, ''); if (!t) return toast('Type a stock symbol, like AAPL or BTCUSD'); stockChart(t, t); front(stocks); },
   swapLR: () => { swapLR = !swapLR; toast('Swapped. Your hands are now labelled the other way'); },
+  gestSens: () => { gestSens = gestSens === 'low' ? 'med' : gestSens === 'med' ? 'high' : 'low';
+    try { localStorage.setItem('skv-gest-sens', gestSens); } catch {} applyGestSettings();
+    toast('Gesture sensitivity: ' + SENS[gestSens].label + (gestSens === 'high' ? '. Easier pinch, faster clicks' : gestSens === 'low' ? '. Firmer pinch, fewer accidents' : '')); },
+  gestHud: () => { showGestHud = !showGestHud; try { localStorage.setItem('skv-gest-hud', showGestHud ? '1' : '0'); } catch {}
+    applyGestSettings(); toast('Gesture HUD ' + (showGestHud ? 'on. Top left shows what your hand is doing' : 'off')); },
   mirror: () => { mirrorCam = !mirrorCam; mirrorSet = true; try { localStorage.setItem('skv-mirror', mirrorCam ? '1' : '0'); } catch {} applyMirror(); toast(mirrorCam ? 'Mirror camera on. Hand moves with the screen' : 'Mirror camera off. Normal camera view'); },
   camera: async () => {
     const next = camFacing === 'user' ? 'environment' : 'user';
@@ -845,11 +858,72 @@ function track(now){
   try { res = hl.detectForVideo(cam, now); frames++; } catch {}
 }
 
+/* ---------- gesture settings + helpers ---------- */
+const SENS = {
+  low:  {pinchOn: .28, pinchOff: .46, confirm: .14, dwell: 1.25, swipe: .36, label: 'Low'},
+  med:  {pinchOn: .33, pinchOff: .52, confirm: .10, dwell: 1,    swipe: .28, label: 'Medium'},
+  high: {pinchOn: .38, pinchOff: .58, confirm: .07, dwell: .8,   swipe: .22, label: 'High'}
+};
+let gestSens = 'med', showGestHud = true;
+try {
+  const g = localStorage.getItem('skv-gest-sens'); if (SENS[g]) gestSens = g;
+  showGestHud = localStorage.getItem('skv-gest-hud') !== '0';
+} catch {}
+const sens = () => SENS[gestSens];
+let gestLabel = '';
+function applyGestSettings(){
+  const b = $('#bSens'); if (b) b.textContent = 'Gesture sensitivity: ' + sens().label;
+  const h = $('#bGestHud'); if (h) h.textContent = 'Gesture HUD: ' + (showGestHud ? 'On' : 'Off');
+  const el = $('#gestHud'); if (el) el.style.display = showGestHud && gestLabel ? 'block' : 'none';
+}
+function setGestHud(text){
+  if (text === gestLabel) return; gestLabel = text;
+  const el = $('#gestHud'); if (!el) return;
+  el.textContent = text; el.style.display = showGestHud && text ? 'block' : 'none';
+}
+/* One Euro filter: heavy smoothing when the hand is still (no jitter),
+   almost no smoothing when it moves fast (no lag). Tiny deadzone too. */
+let curF = {x: 0, y: 0, dx: 0, dy: 0, t: 0, init: false};
+function filterCursor(tx, ty, now){
+  if (!curF.init){ curF = {x: tx, y: ty, dx: 0, dy: 0, t: now, init: true}; return [tx, ty]; }
+  const dt = Math.min(.1, Math.max(.001, (now - curF.t) / 1000)); curF.t = now;
+  const alpha = cutoff => 1 / (1 + (1 / (2 * Math.PI * cutoff)) / dt);
+  const aD = alpha(1.2);
+  curF.dx += aD * ((tx - curF.x) / dt - curF.dx);
+  curF.dy += aD * ((ty - curF.y) / dt - curF.dy);
+  const speed = Math.hypot(curF.dx, curF.dy);
+  const a = alpha(1.1 + .008 * speed);
+  let nx = curF.x + a * (tx - curF.x), ny = curF.y + a * (ty - curF.y);
+  if (Math.hypot(tx - curF.x, ty - curF.y) < 2.2 && speed < 60){ nx = curF.x; ny = curF.y; }
+  curF.x = nx; curF.y = ny; return [nx, ny];
+}
+/* pose helpers, work for either hand; coordinates are screen coords
+   (already mirror-corrected by toScr, so directions match what you see) */
+const extQ = (Q, t, p) => dist(Q[0], Q[t]) > dist(Q[0], Q[p]) * 1.12;
+const curledQ = (Q, t, p) => dist(Q[0], Q[t]) < dist(Q[0], Q[p]) * 1.0;
+const fingersCurled = Q => [[8,6],[12,10],[16,14],[20,18]].every(([t, p]) => curledQ(Q, t, p));
+function thumbPose(Q){   // 'up' | 'down' | null; fingers curled, thumb clearly out
+  if (!fingersCurled(Q)) return null;
+  const size = dist(Q[0], Q[9]) || 1;
+  if (dist(Q[0], Q[4]) < dist(Q[0], Q[2]) * 1.1) return null;   // thumb tucked in = plain fist
+  if (Q[4][1] < Q[5][1] - size * .45 && Q[4][1] < Q[0][1] - size * .55) return 'up';
+  if (Q[4][1] > Q[0][1] + size * .35 && Q[4][1] > Q[17][1] + size * .3) return 'down';
+  return null;
+}
+const isFistQ = Q => fingersCurled(Q) && !thumbPose(Q);
+const isPeaceQ = Q => extQ(Q, 8, 6) && extQ(Q, 12, 10) && curledQ(Q, 16, 14) && curledQ(Q, 20, 18);
+const isOpenQ = Q => { const sz = dist(Q[0], Q[9]) || 1;
+  return dist(Q[4], Q[8]) / sz > .6 && [[8,6],[12,10],[16,14],[20,18]].every(([t, p]) => extQ(Q, t, p)); };
+
 const cur = {x: 0, y: 0, on: false};
 let pinching = false, hoverEl = null, pend = null;
 let palmT = 0, palmPos = null, palmLock = false, fistT = 0;
-let dwellEl = null, dwellT = 0, dwellDone = null;
-const dwellNeed = () => hoverEl && hoverEl.classList.contains('key') ? .38 : hoverEl && hoverEl.classList.contains('app') ? .4 : .55;
+let dwellEl = null, dwellT = 0, dwellDone = null, dwellAnchor = null;
+let pinchCand = 0, pinchStrength = 0, lastHandT = 0, lastSide = '';
+let gestHoldName = null, gestHoldT = 0, gestCoolUntil = 0;
+let swipeHist = [], swipeCoolUntil = 0;
+const dwellNeed = () => (hoverEl && hoverEl.classList.contains('key') ? .34 : hoverEl && hoverEl.classList.contains('app') ? .32 : .5) * sens().dwell;
+applyGestSettings();
 function pick(x, y){
   if (vr) return null;
   const el = document.elementFromPoint(x, y), b = el ? el.closest('[data-act]') : null;
@@ -884,7 +958,7 @@ function pinchStart(size){
   if (p){ pend = {o: p, x: cur.x, y: cur.y, t: now, video: !vr && p === vid}; lastPinch = {o: p, t: now}; }
 }
 function pinchEnd(){
-  pinching = false;
+  pinching = false; pinchCand = 0;
   if (pend && !drag && pend.video && performance.now() - pend.t < 350) playTimer = setTimeout(() => acts.play(), 380);
   pend = null; stroke = null; endDrag();
 }
@@ -907,6 +981,7 @@ function drawHand(P, size){
 }
 function handle(dt){
   hx.clearRect(0, 0, W, H);
+  const nowMs = performance.now();
   const hd = (res && (res.handednesses || res.handedness)) || [];
   const hands = ((res && res.landmarks) || []).map((lm, i) => {
     const P = lm.map(toScr), n = hd[i] && hd[i][0] && hd[i][0].categoryName;
@@ -915,24 +990,55 @@ function handle(dt){
   hands.sort((a, b) => (b.side === handCfg.pointer) - (a.side === handCfg.pointer));
   sides = hands.map(h => h.side).sort().join('+');
   if (!hands.length){
-    if (pinching) pinchEnd(); cur.on = false; palmT = 0; palmLock = false; dwellT = 0; setHover(null); sides = '';
+    /* hand-loss grace: a dropped frame or two must not cancel a drag/pinch */
+    if (lastHandT && nowMs - lastHandT < 300 && (pinching || drag || pend)){
+      setGestHud('✋ Hand lost… holding');
+      hx.beginPath(); hx.arc(cur.x, cur.y, 13, 0, 7);
+      hx.lineWidth = 3; hx.strokeStyle = 'rgba(255,210,63,.8)'; hx.stroke();
+      if (ringOn){ ringKeep -= dt; if (ringKeep <= 0) hideRing(); }
+      return [];
+    }
+    if (pinching) pinchEnd();
+    cur.on = false; curF.init = false; lastSide = ''; pinchCand = 0; pinchStrength = 0;
+    palmT = 0; palmLock = false; dwellT = 0; dwellAnchor = null; setHover(null); sides = '';
+    gestHoldName = null; gestHoldT = 0; swipeHist = []; setGestHud('');
     if (ringOn){ ringKeep -= dt; if (ringKeep <= 0) hideRing(); }
     for (const o of panels) o.element.classList.remove('aim');
     return [];
   }
+  lastHandT = nowMs;
   if (showSkel) hands.forEach(P => drawHand(P, dist(P[0], P[9])));
   const P = hands[0], size = dist(P[0], P[9]) || 1, pd = dist(P[4], P[8]) / size;
-  const ext = (t, p) => dist(P[0], P[t]) > dist(P[0], P[p]) * 1.12;
-  const pointing = ext(8, 6) && !ext(12, 10) && !ext(16, 14) && pd > .42;
+  const pointing = extQ(P, 8, 6) && !extQ(P, 12, 10) && !extQ(P, 16, 14) && pd > .42;
+  const thumb = thumbPose(P), peace = isPeaceQ(P), openPalm = isOpenQ(P), fist = isFistQ(P);
 
-  // cursor: fingertip when pointing, between thumb and index otherwise
+  /* adaptive pinch thresholds: a far (small) hand gets a slightly easier
+     pinch, a close (large) hand a firmer one; sensitivity scales both */
+  const sizeFactor = THREE.MathUtils.clamp(.16 / Math.max(size / Math.max(W, H), .05), .9, 1.12);
+  const pinchOn = THREE.MathUtils.clamp(sens().pinchOn * sizeFactor, .22, .44);
+  const pinchOff = THREE.MathUtils.clamp(sens().pinchOff * sizeFactor, pinchOn + .12, .65);
+  pinchStrength = THREE.MathUtils.clamp((pinchOff - pd) / (pinchOff - pinchOn), 0, 1);
+  const confirmT = sens().confirm * (mode === 'draw' ? .6 : 1);
+
+  // cursor: fingertip when pointing, between thumb and index otherwise,
+  // through the One Euro filter (steady when still, fast when moving)
   const tx = pointing ? P[8][0] : (P[4][0] + P[8][0]) / 2, ty = pointing ? P[8][1] : (P[4][1] + P[8][1]) / 2;
-  if (!cur.on){ cur.x = tx; cur.y = ty; cur.on = true; }
-  const k = pinching ? .4 : .55; cur.x += (tx - cur.x) * k; cur.y += (ty - cur.y) * k;
+  if (!cur.on || (lastSide && P.side !== '?' && P.side !== lastSide && Math.hypot(tx - cur.x, ty - cur.y) > W * .25))
+    curF.init = false;   // reacquired / other hand: snap, don't glide across
+  lastSide = P.side;
+  [cur.x, cur.y] = filterCursor(tx, ty, nowMs);
+  cur.on = true;
 
-  // pinch (looser than v1 so it catches easier)
-  if (!pinching && pd < .33) pinchStart(size);
-  else if (pinching && pd > .5) pinchEnd();
+  /* pinch with confirmation: fingers must stay closed ~confirmT before it
+     counts, so a passing close call never clicks. Release is a wider
+     threshold (hysteresis) so it doesn't flicker at the edge. */
+  if (!pinching){
+    if (pd < pinchOn){
+      pinchCand += dt;
+      if (pinchCand >= confirmT){ pinchCand = 0; pinchStart(size); }
+    } else if (pd > pinchOn + .07) pinchCand = 0;
+    else pinchCand = Math.max(0, pinchCand - dt * 2);
+  } else if (pd > pinchOff) pinchEnd();
   if (pend && !drag && (dist([cur.x, cur.y], [pend.x, pend.y]) > 18 || performance.now() - pend.t > 250)) startDrag('panel', pend.o, pend.x, pend.y);
   if (pinching && stroke){
     const np = stroke.panel ? onPanel(stroke.panel, cur.x, cur.y) : penPoint(cur.x, cur.y, size);
@@ -941,32 +1047,71 @@ function handle(dt){
       else { const [lx, ly] = scrOf(strokeWorld(stroke, stroke.pts[stroke.pts.length - 1])); if (Math.hypot(lx - cur.x, ly - cur.y) > 3) stroke.pts.push(np); }
     }
   }
+  let twoHand = false;
   if (drag && pinching){
     const H2 = hands[1];
-    if (H2 && dist(H2[4], H2[8]) / (dist(H2[0], H2[9]) || 1) < .36) twoHandScale(Math.max(30, dist([cur.x, cur.y], [(H2[4][0] + H2[8][0]) / 2, (H2[4][1] + H2[8][1]) / 2])));
-    else drag.span0 = 0;
+    if (H2 && dist(H2[4], H2[8]) / (dist(H2[0], H2[9]) || 1) < pinchOn + .03){
+      twoHand = true;
+      twoHandScale(Math.max(30, dist([cur.x, cur.y], [(H2[4][0] + H2[8][0]) / 2, (H2[4][1] + H2[8][1]) / 2])));
+    } else drag.span0 = 0;
     dragTo(cur.x, cur.y);
   }
-  if (!pinching) setHover(pick(cur.x, cur.y));
+  /* freeze hover while a pinch is forming: click what you aimed at, not
+     wherever the closing fingers drifted to */
+  if (!pinching && pinchCand === 0) setHover(pick(cur.x, cur.y));
   const over = !pinching && mode === 'ui' && !hoverEl && panelAt(cur.x, cur.y);
   for (const o of panels) o.element.classList.toggle('aim', o === over || (drag && drag.o === o));
 
-  // point-and-hold to click
+  // point-and-hold to click; moving off the spot cancels the dwell
   if (pointing && !pinching && hoverEl && hoverEl !== dwellDone){
-    if (hoverEl === dwellEl) dwellT += dt; else { dwellEl = hoverEl; dwellT = 0; }
+    if (hoverEl !== dwellEl){ dwellEl = hoverEl; dwellT = 0; dwellAnchor = [cur.x, cur.y]; }
+    else if (dist([cur.x, cur.y], dwellAnchor) > 30){ dwellT = 0; dwellAnchor = [cur.x, cur.y]; }
+    else dwellT += dt;
     if (dwellT > dwellNeed()){ run(hoverEl); dwellDone = hoverEl; dwellT = 0; }
-  } else { dwellT = 0; if (hoverEl !== dwellDone) dwellDone = null; if (!hoverEl) dwellDone = null; }
+  } else { dwellT = 0; dwellAnchor = null; if (hoverEl !== dwellDone) dwellDone = null; if (!hoverEl) dwellDone = null; }
 
-  // fist (all four fingers curled) closes the app ring and the settings menu
-  const isFist = Q => [[8, 6], [12, 10], [16, 14], [20, 18]].every(([t, p]) => dist(Q[0], Q[t]) < dist(Q[0], Q[p]) * 1.0);
-  if (hands.some(isFist)){ fistT += dt; if (fistT > .25 && (ringOn || !menu.hidden)){ hideRing(); toggleMenu(false); fistT = -1; } } else fistT = 0;
+  /* new held gestures: thumbs up/down, peace. Hold ~0.35s, then cooldown,
+     so they can't fire by accident on the way to another pose. */
+  const poseName = thumb === 'up' ? 'thumbsUp' : thumb === 'down' ? 'thumbsDown' : peace ? 'peace' : null;
+  if (poseName && mode === 'ui' && !pinching && !drag && !flatO && nowMs > gestCoolUntil){
+    if (gestHoldName === poseName) gestHoldT += dt; else { gestHoldName = poseName; gestHoldT = 0; }
+    if (gestHoldT >= .35){
+      gestCoolUntil = nowMs + 1400; gestHoldName = null; gestHoldT = 0;
+      if (poseName === 'thumbsUp'){
+        if (!sp.element.hidden && spCtl){ acts.spToggle(); toast(spPaused ? '▶ Spotify playing' : '⏸ Spotify paused'); }
+        else { const was = ytState === 1; acts.play(); toast(was ? '⏸ Paused' : '▶ Playing'); }
+      } else if (poseName === 'thumbsDown'){
+        ytCmd(muted ? 'unMute' : 'mute'); muted = !muted; syncBtns();
+        toast(muted ? '🔇 Muted' : '🔊 Sound on');
+      } else if (vr){ vrView = 'launcher'; vrApp = null; buildVR(); }
+      else { toggleMenu(); toast(menu.hidden ? 'Menu closed' : 'Menu open'); }
+    }
+  } else { gestHoldName = null; gestHoldT = 0; }
+
+  /* swipe: fast open-hand move left/right seeks media. Palm centre is in
+     screen coords (mirror-corrected), so swipe direction is what you see
+     on back camera, front camera and PC alike. */
+  if (openPalm && mode === 'ui' && !pinching && !drag && !flatO && (vr || (!ringOn && menu.hidden))){
+    swipeHist.push({x: P[9][0], y: P[9][1], t: nowMs});
+    swipeHist = swipeHist.filter(h => nowMs - h.t < 420);
+    const old = swipeHist.find(h => nowMs - h.t > 130);
+    if (old && nowMs > swipeCoolUntil){
+      const dx = P[9][0] - old.x, dy = P[9][1] - old.y;
+      if (Math.abs(dx) > W * sens().swipe && Math.abs(dy) < Math.abs(dx) * .55){
+        swipeCoolUntil = nowMs + 1000; swipeHist = [];
+        if (!sp.element.hidden && spCtl){ dx > 0 ? acts.spFwd() : acts.spBack(); toast(dx > 0 ? '⏩ +15s' : '⏪ −15s'); }
+        else { dx > 0 ? acts.fwd() : acts.back(); toast(dx > 0 ? '⏩ +10s' : '⏪ −10s'); }
+      }
+    }
+  } else swipeHist = [];
+
+  // fist (thumb tucked in) closes the app ring and the settings menu
+  if (hands.some(isFistQ)){ fistT += dt; if (fistT > .25 && (ringOn || !menu.hidden)){ hideRing(); toggleMenu(false); fistT = -1; } } else fistT = 0;
   // VR: hold both fists to leave
-  vrFist = vr && hands.length > 1 && hands.every(isFist) ? vrFist + dt : 0;
+  vrFist = vr && hands.length > 1 && hands.every(isFistQ) ? vrFist + dt : 0;
   if (vrFist > 1.2){ vrFist = 0; setVR(false); }
   // open palm (either hand) held still -> app ring around that hand
-  const isOpen = Q => { const sz = dist(Q[0], Q[9]) || 1, e2 = (t, p) => dist(Q[0], Q[t]) > dist(Q[0], Q[p]) * 1.12;
-    return dist(Q[4], Q[8]) / sz > .6 && [[8, 6], [12, 10], [16, 14], [20, 18]].every(([t, p]) => e2(t, p)); };
-  const PH = hands.find(h => h !== P && isOpen(h)) || (isOpen(P) && !pinching ? P : null);
+  const PH = hands.find(h => h !== P && isOpenQ(h)) || (openPalm && !pinching ? P : null);
   if (PH){
     const psz = dist(PH[0], PH[9]) || 1;
     if (palmPos && dist(palmPos, PH[9]) < psz * .35) palmT += dt; else { palmT = 0; palmPos = PH[9]; }
@@ -977,14 +1122,40 @@ function handle(dt){
     if (ringOn){ ringKeep -= dt; if (ringKeep <= 0) hideRing(); }
   }
 
+  /* gesture feedback: HUD chip + cursor colour per gesture */
+  let gIcon = '✋', gName = 'Hand', gCol = '#fff';
+  if (twoHand){ gIcon = '🤲'; gName = 'Two-hand resize'; gCol = '#5ee0ff'; }
+  else if (pinching){ gIcon = '🤏'; gName = 'Pinch'; gCol = '#3dff9a'; }
+  else if (pinchCand > 0){ gIcon = '🤏'; gName = 'Pinching…'; gCol = '#ffd23f'; }
+  else if (thumb === 'up'){ gIcon = '👍'; gName = 'Thumbs up'; gCol = '#3dff9a'; }
+  else if (thumb === 'down'){ gIcon = '👎'; gName = 'Thumbs down'; gCol = '#ff5d6c'; }
+  else if (peace){ gIcon = '✌️'; gName = 'Peace'; gCol = '#c792ff'; }
+  else if (fist){ gIcon = '✊'; gName = 'Fist'; gCol = '#ffa531'; }
+  else if (openPalm){ gIcon = '🖐'; gName = 'Palm'; gCol = '#ff7eb8'; }
+  else if (pointing){ gIcon = '☝️'; gName = 'Point'; gCol = '#5ee0ff'; }
+  const pct = Math.round(pinchStrength * 10) * 10;
+  setGestHud(`${gIcon} ${gName}${pinching || pinchCand > 0 ? ' ' + pct + '%' : ''}${gestHoldName ? ' …' : ''} · ${P.side}${hands.length > 1 ? '+' + hands[1].side : ''}`);
+
   // ray + cursor
   const hot = !!hoverEl || pinching || !!over;
   const g = hx.createLinearGradient(P[0][0], P[0][1], cur.x, cur.y);
   g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(1, hot ? 'rgba(94,224,255,.95)' : 'rgba(255,255,255,.8)');
   if (!pointing){ hx.strokeStyle = g; hx.lineWidth = 3; hx.beginPath(); hx.moveTo(...P[0]); hx.lineTo(cur.x, cur.y); hx.stroke(); }
   hx.beginPath(); hx.arc(cur.x, cur.y, pinching ? 9 : pointing ? 11 : 15, 0, 7);
-  hx.lineWidth = 3; hx.strokeStyle = mode === 'draw' ? penColor : hot ? '#5ee0ff' : '#fff'; hx.stroke();
-  if (pinching){ hx.fillStyle = mode === 'draw' ? penColor : '#5ee0ff'; hx.fill(); }
+  hx.lineWidth = 3; hx.strokeStyle = mode === 'draw' ? penColor : gCol; hx.stroke();
+  if (pinching){ hx.fillStyle = mode === 'draw' ? penColor : '#3dff9a'; hx.fill(); }
+  if (pinchCand > 0 || pinching){   // pinch strength ring
+    hx.beginPath(); hx.arc(cur.x, cur.y, 21, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pinchStrength);
+    hx.strokeStyle = pinching ? '#3dff9a' : '#ffd23f'; hx.lineWidth = 5; hx.stroke();
+  }
+  if (pinchCand > 0){   // confirmation progress
+    hx.beginPath(); hx.arc(cur.x, cur.y, 28, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, pinchCand / confirmT));
+    hx.strokeStyle = 'rgba(255,255,255,.85)'; hx.lineWidth = 3; hx.stroke();
+  }
+  if (gestHoldName){   // held-gesture progress
+    hx.beginPath(); hx.arc(cur.x, cur.y, 28, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, gestHoldT / .35));
+    hx.strokeStyle = gCol; hx.lineWidth = 4; hx.stroke();
+  }
   if (dwellT > .03){
     hx.beginPath(); hx.arc(cur.x, cur.y, 22, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, dwellT / dwellNeed()));
     hx.strokeStyle = '#5ee0ff'; hx.lineWidth = 5; hx.stroke();
@@ -1221,7 +1392,7 @@ function drawVRPanel(x, cw, ch){
     vrLines(x, cw, [q(wx, '.wxC').textContent, q(wx, '.wxL').textContent], ch * .64, 62, 46);
   } else if (vrApp === 'info'){
     vrLines(x, cw, ['Look at a card and hold your gaze, or pinch, to select',
-      'Back returns to the launcher · Exit VR leaves VR',
+      '👍 play/pause · 👎 mute · ✌️ back to launcher · swipe = seek',
       'Hold both fists for 1.2s to exit VR any time',
       'Browser / video screens open in normal mode (web pages',
       'cannot be drawn inside VR) — playback controls work here'], ch * .34, 68, 44);
@@ -1340,6 +1511,13 @@ function renderVR(now){
     if (vrHover && vrDwell > .03){
       vx.beginPath(); vx.arc(gaze.px, gaze.py, 21, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, vrDwell / 1.2));
       vx.lineWidth = 5; vx.strokeStyle = '#5ee0ff'; vx.stroke();
+    }
+    if (showGestHud && gestLabel){
+      vx.font = '600 15px system-ui,sans-serif'; vx.textAlign = 'left';
+      vx.fillStyle = 'rgba(0,0,0,.55)';
+      const tw = vx.measureText(gestLabel).width + 24;
+      vx.beginPath(); vx.roundRect(10, 10, tw, 30, 15); vx.fill();
+      vx.fillStyle = '#dfe6f5'; vx.fillText(gestLabel, 22, 30);
     }
     /* hand cursor dot (skeleton already drawn via #hands) */
     if (cur.on){

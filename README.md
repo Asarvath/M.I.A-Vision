@@ -42,3 +42,32 @@ Defaults: back camera normal (Mirror Off), front camera mirrored like a
 selfie (Mirror On). If you toggle Mirror yourself, your choice is saved and
 stays until you toggle it again, on either camera. Mirror applies to the
 camera view, hand cursor, VR and snapshots together.
+
+## Hand gestures
+
+- **Point** at a button and hold still to click (moving off cancels).
+- **Pinch** thumb + index to click; pinch + hold on a screen to move it,
+  on a 3D object to spin it. Both hands pinching, pull apart to resize.
+  A pinch must be held for a split second before it counts, so accidental
+  clicks are rare. The ring around the cursor shows pinch strength.
+- **Open palm, hold still** for the app ring. **Fist** closes ring/menu.
+- **👍 Thumbs up** (hold ~0.35s): play / pause.
+  **👎 Thumbs down**: mute / unmute.
+- **✌️ Peace sign** (hold ~0.35s): open / close the menu
+  (in VR: back to the launcher).
+- **🖐 Swipe** an open hand left / right: seek −10s / +10s
+  (−15s / +15s when Spotify is open). Swipe direction matches the screen
+  on back camera, front camera and PC.
+- The chip at the top left shows the gesture the app sees, with the hand
+  side (L/R). The cursor ring changes colour per gesture.
+
+**Menu → Gestures** has:
+
+- **Gesture sensitivity: Low / Medium / High** — Low needs a firmer pinch
+  and longer holds (fewer accidents); High pinches easier and clicks
+  faster. Saved on the device.
+- **Gesture HUD: On/Off** — show or hide the top-left gesture chip.
+
+The cursor uses adaptive smoothing: steady when your hand is still, fast
+when you move. Brief tracking dropouts (under ~0.3s) no longer cancel a
+drag or pinch.
